@@ -1,0 +1,180 @@
+import numpy as np
+import pandas as pd
+from pathlib import Path
+from scipy.stats import chisquare, pearsonr, hypergeom, norm
+import streamlit as st
+
+st.set_page_config(page_title='Lottery Research Lab',layout='wide')
+st.title('Lottery Reverse Engineering Research Lab V3.0')
+st.caption('Developed by A&P Engineering | Public-output statistical research, not a prediction system')
+source=st.file_uploader('Upload updated master CSV',type='csv')
+try:
+ d=pd.read_csv(source if source is not None else Path(__file__).with_name('Millionaire_for_Life_Master.csv'))
+ d['Draw Date']=pd.to_datetime(d['Draw Date'],errors='raise'); d=d.sort_values('Draw Date')
+ cols=['N1','N2','N3','N4','N5','Millionaire Ball']; v=d[cols].apply(pd.to_numeric).to_numpy()
+ assert np.isfinite(v).all() and (v==v.astype(int)).all(), 'Noninteger values'
+ a=v[:,:5].astype(int); b=v[:,5].astype(int); n=len(b)
+ assert n>=30 and not d['Draw Date'].duplicated().any(), 'Need 30+ unique dates'
+ assert ((a>=1)&(a<=58)).all() and ((b>=1)&(b<=5)).all(), 'Out-of-range numbers'
+ assert all(len(set(r))==5 for r in a), 'Duplicate main numbers'
+except Exception as e:
+ st.error(str(e)); st.stop()
+gaps=(d['Draw Date'].diff().dt.days.dropna()-1).clip(lower=0).sum()
+st.write(f'{n} draws | {d["Draw Date"].min().date()} to {d["Draw Date"].max().date()} | Missing calendar days: {int(gaps)}')
+if gaps: st.warning('Missing dates: adjacent-row tests may not represent consecutive daily draws.')
+
+# Daily adaptive research: deterministic models and chronological evaluation.
+from datetime import timedelta, datetime
+from zoneinfo import ZoneInfo
+import sqlite3
+import hashlib
+
+MODELS = ['All-time hot', 'Recent 30', 'Recent 90', 'Recency weighted', 'Cold frequency', 'Previous draw', 'Uniform random']
+
+def candidate(x, y, model, target):
+    if model == 'Uniform random':
+        seed = int.from_bytes(hashlib.sha256(str(target).encode()).digest()[:8], 'big')
+        r = np.random.default_rng(seed)
+        return sorted(r.choice(np.arange(1,59),5,replace=False).tolist()), int(r.integers(1,6))
+    if model == 'Previous draw':
+        return sorted(x[-1].tolist()), int(y[-1])
+    window = {'Recent 30':30,'Recent 90':90}.get(model,len(y))
+    x,y=x[-window:],y[-window:]
+    w = np.exp(-np.arange(len(y)-1,-1,-1)/30) if model=='Recency weighted' else np.ones(len(y))
+    f=np.bincount(x.ravel(),weights=np.repeat(w,5),minlength=59)[1:]
+    g=np.bincount(y,weights=w,minlength=6)[1:]
+    sign=1 if model=='Cold frequency' else -1
+    return sorted((np.argsort(sign*f,kind='stable')[:5]+1).tolist()), int(np.argsort(sign*g,kind='stable')[0]+1)
+
+def evaluate_models(x,y,dates):
+    # Every candidate sees only prior draws; adaptive selector sees only prior scores.
+    scores={m:[] for m in MODELS}; adaptive=[]
+    for i in range(30,len(y)):
+        leader=max(MODELS,key=lambda m: np.mean(scores[m][-90:]) if scores[m] else 0)
+        for m in MODELS:
+            p,q=candidate(x[:i],y[:i],m,dates[i]); hit=len(set(p)&set(x[i])); special=int(q==y[i]); scores[m].append(hit+special)
+            if m==leader and i>=60: adaptive.append(hit+special)
+    rows=[{'Model':m,'Evaluated draws':len(scores[m][-90:]),'Mean total matches':float(np.mean(scores[m][-90:])) if scores[m] else 0} for m in MODELS]
+    return sorted(rows,key=lambda r:-r['Mean total matches']),adaptive
+
+def daily_dashboard(d):
+    st.header('Daily adaptive prediction — Millionaire for Life')
+    st.caption('Experimental research only. One combination, not guaranteed winning numbers. No demonstrated advantage over random selection.')
+    db=Path(__file__).with_name('daily_research.sqlite3')
+    with sqlite3.connect(db) as con:
+        con.execute('CREATE TABLE IF NOT EXISTS draws (day TEXT PRIMARY KEY,n1 INTEGER,n2 INTEGER,n3 INTEGER,n4 INTEGER,n5 INTEGER,ball INTEGER)')
+        con.execute('CREATE TABLE IF NOT EXISTS picks (day TEXT PRIMARY KEY,n1 INTEGER,n2 INTEGER,n3 INTEGER,n4 INTEGER,n5 INTEGER,ball INTEGER,model TEXT,created TEXT)')
+        extra=con.execute('SELECT * FROM draws ORDER BY day').fetchall()
+    base=d[['Draw Date','N1','N2','N3','N4','N5','Millionaire Ball']].copy(); base['Draw Date']=base['Draw Date'].dt.strftime('%Y-%m-%d')
+    merged=pd.concat([base,pd.DataFrame(extra,columns=base.columns)],ignore_index=True)
+    if merged.drop_duplicates().duplicated('Draw Date').any():
+        st.error('Conflicting historical and manually entered results. Resolve the CSV conflict before continuing.'); return
+    merged=merged.drop_duplicates('Draw Date').sort_values('Draw Date').reset_index(drop=True)
+    latest=pd.Timestamp(merged.iloc[-1,0]).date(); next_day=latest+timedelta(days=1)
+    today=datetime.now(ZoneInfo('America/New_York')).date()
+    st.metric('Saved draws',len(merged)); st.write('Latest result:',str(latest))
+    with st.form('daily_entry'):
+        day=st.date_input('Draw date',value=min(next_day,today),max_value=today)
+        nums=st.text_input('Five main numbers (1–58, separated by spaces)',placeholder='Example: 1 12 23 34 45')
+        ball=st.number_input('Millionaire Ball',1,5,1,step=1)
+        save=st.form_submit_button('Save winning numbers')
+    if save:
+        try:
+            p=sorted(map(int,nums.replace(',',' ').split()))
+            if len(p)!=5 or len(set(p))!=5 or min(p)<1 or max(p)>58: raise ValueError('Enter five different numbers from 1 to 58.')
+            if str(day) in set(merged['Draw Date']): raise ValueError('This date already exists; duplicate results are not saved.')
+            if day!=next_day: raise ValueError(f'Enter the next missing draw first: {next_day}.')
+            with sqlite3.connect(db) as con: con.execute('INSERT INTO draws VALUES (?,?,?,?,?,?,?)',(str(day),*p,int(ball)))
+            st.rerun()
+        except ValueError as e: st.error(str(e))
+    x=merged.iloc[:,1:6].to_numpy(dtype=int); y=merged.iloc[:,6].to_numpy(dtype=int)
+    rows,adaptive=evaluate_models(x,y,merged['Draw Date'].tolist()); leader=rows[0]['Model']
+    st.subheader('Next draw — single experimental combination')
+    with sqlite3.connect(db) as con:
+        pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
+        if pick is None and next_day>today:
+            p,q=candidate(x,y,leader,str(next_day)); con.execute('INSERT OR IGNORE INTO picks VALUES (?,?,?,?,?,?,?,?,?)',(str(next_day),*p,q,leader,datetime.now(ZoneInfo('America/New_York')).isoformat())); pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
+    if pick:
+        st.write('Draw date:',pick[0]); st.markdown('### '+' · '.join(f'{v:02d}' for v in pick[1:6])+f'  |  MB {pick[6]:02d}'); st.write('Selected model:',pick[7]); st.caption('Saved and locked before the draw date; will not change after reruns.')
+    else: st.info('Enter all missing results through today to generate and lock tomorrow’s combination. Past or same-day picks are not recorded as prospective predictions.')
+    st.subheader('Model performance — last 90 walk-forward draws')
+    st.dataframe(pd.DataFrame(rows),hide_index=True); st.caption('Ranking uses mean main matches plus special match, equal weight per match. Random expectation: 0.6310 total matches. Historical ranking is not evidence of future advantage.')
+    if adaptive: st.write('Historical adaptive selector mean total matches:',round(float(np.mean(adaptive)),4))
+    with sqlite3.connect(db) as con: history=con.execute('SELECT * FROM picks ORDER BY day DESC').fetchall()
+    actual={r[0]:r[1:] for r in merged.itertuples(index=False,name=None)}; report=[]
+    for r in history:
+        v=actual.get(r[0]); report.append({'Date':r[0],'Combination':' '.join(map(str,r[1:6])),'MB':r[6],'Model':r[7],'Created':r[8],'Main matches':len(set(r[1:6])&set(v[:5])) if v else None,'MB match':int(r[6]==v[5]) if v else None})
+    st.subheader('Locked prediction history'); st.dataframe(pd.DataFrame(report)); st.download_button('Export updated draw history',merged.to_csv(index=False),'updated_draws.csv'); st.download_button('Export prediction history',pd.DataFrame(report).to_csv(index=False),'prediction_history.csv')
+
+daily_dashboard(d)
+st.divider()
+def features(a,b):
+ n=len(b); f=np.bincount(a.ravel(),minlength=59)[1:]; g=np.bincount(b,minlength=6)[1:]; s=a.sum(axis=1)
+ overlap=np.count_nonzero(a[:-1,:,None]==a[1:,None,:])
+ corr=np.corrcoef(s[:-1],s[1:])[0,1]; corr=0 if not np.isfinite(corr) else corr
+ return np.array([sum((f-n*5/58)**2/(n*5/58)),sum((g-n/5)**2/(n/5)),overlap,abs(corr),sum(b[:-1]==b[1:])])
+
+names=['Main frequency statistic','Special ball frequency statistic','Adjacent main overlap','Absolute lag-1 sum correlation','Adjacent special repeats']
+obs=features(a,b)
+st.subheader('Observed frequencies')
+st.bar_chart(pd.DataFrame({'Actual':np.bincount(a.ravel(),minlength=59)[1:],'Expected':n*5/58},index=range(1,59)),stack=False)
+st.bar_chart(pd.DataFrame({'Actual':np.bincount(b,minlength=6)[1:],'Expected':n/5},index=range(1,6)),stack=False)
+reps=st.selectbox('Simulations per generator',[100,500,1000,10000,50000,100000],index=2)
+@st.cache_data
+def simulate(n,reps):
+ out={}
+ for name,cls in [('PCG64',np.random.PCG64),('MT19937',np.random.MT19937),('Philox',np.random.Philox),('SFC64',np.random.SFC64),('PCG64DXSM',np.random.PCG64DXSM)]:
+  rng=np.random.Generator(cls(20261211)); rows=[]
+  for _ in range(reps):
+   x=np.argpartition(rng.random((n,58)),4,axis=1)[:,:5]+1; y=rng.integers(1,6,n); rows.append(features(x,y))
+  out[name]=np.array(rows)
+ return out
+st.subheader('RNG simulation and statistical comparison')
+st.caption('All candidates use the same uniform selection mapping. Similarity does not identify the real generator. Fixed research seed for reproducibility.')
+st.caption('Large runs may take several minutes or longer. Start with 10,000. Results are not algorithm identification.')
+if st.button('Run simulation tests'):
+ with st.spinner('Simulating independent datasets...'):
+  sims=simulate(n,reps); rows=[]
+  for name,sim in sims.items():
+   for j,test in enumerate(names):
+    low=(1+sum(sim[:,j]<=obs[j]))/(reps+1); high=(1+sum(sim[:,j]>=obs[j]))/(reps+1)
+    p=min(1,2*min(low,high)); rows.append([name,test,obs[j],sim[:,j].mean(),p,min(1,p*len(names)*len(sims))])
+  report=pd.DataFrame(rows,columns=['Generator','Test','Observed','Simulated mean','Two-sided p','Bonferroni p']); st.session_state['report']=(a.tobytes(),b.tobytes(),reps,report)
+if 'report' in st.session_state:
+ aa,bb,rr,report=st.session_state['report']
+ if (aa,bb,rr)==(a.tobytes(),b.tobytes(),reps):
+  st.dataframe(report); st.download_button('Download simulation report',report.to_csv(index=False),'simulation_report_v2.csv')
+st.subheader('Special ball transition matrix')
+t=np.zeros((5,5),dtype=int)
+np.add.at(t,(b[:-1]-1,b[1:]-1),1)
+st.caption('Rows: previous ball; columns: next ball. Descriptive counts, not independent significance tests.')
+st.dataframe(pd.DataFrame(t,index=range(1,6),columns=range(1,6)))
+st.subheader('Number gap analysis')
+gap_rows=[]
+for j in range(1,59):
+ ix=np.flatnonzero((a==j).any(axis=1)); delta=np.diff(ix)
+ gap_rows.append([j,len(ix),float(delta.mean()) if len(delta) else np.nan,int(delta.max()) if len(delta) else np.nan])
+st.caption('Gaps measured in draw rows, excluding incomplete intervals at the ends.')
+st.dataframe(pd.DataFrame(gap_rows,columns=['Number','Occurrences','Mean gap','Maximum gap']))
+st.subheader('Lag 1–30 correlation')
+sums=a.sum(axis=1)
+lag_rows=[]
+for lag in range(1,min(30,n-3)+1):
+ x,y=sums[:-lag],sums[lag:]
+ lag_rows.append([lag,float(np.corrcoef(x,y)[0,1]) if x.std() and y.std() else np.nan])
+st.caption('Exploratory correlations of main-number sums; no significance claims.')
+st.line_chart(pd.DataFrame(lag_rows,columns=['Lag','Correlation']).set_index('Lag'))
+st.subheader('Walk-forward backtest')
+start=max(20,int(n*.7)); counts=np.bincount(a[:start].ravel(),minlength=59); special_counts=np.bincount(b[:start],minlength=6); mh=[]; sh=[]
+for i in range(start,n):
+ hot=np.argsort(-counts[1:],kind='stable')[:5]+1; special=np.argmax(special_counts[1:])+1
+ mh.append(np.isin(a[i],hot).sum()); sh.append(b[i]==special)
+ counts[a[i]]+=1; special_counts[b[i]]+=1
+st.caption('Expanding training window; each draw evaluated using earlier draws only. Exploratory retrospective test.')
+st.write({'Test draws':len(mh),'Mean main matches':float(np.mean(mh)),'Random expected':25/58,'Special match rate':float(np.mean(sh)),'Expected special match rate':.2})
+st.subheader('Chronological holdout backtest')
+st.caption('Fixed hot-number heuristic versus uniform random baseline. First 70% training only; last 30% holdout. This is retrospective, not prospective validation.')
+k=int(n*.7); hot=np.argsort(-np.bincount(a[:k].ravel(),minlength=59)[1:],kind='stable')[:5]+1; special=np.argmax(np.bincount(b[:k],minlength=6)[1:])+1
+hits=np.array([len(set(hot)&set(r)) for r in a[k:]]); m=len(hits); rng=np.random.default_rng(42); null=rng.hypergeometric(5,53,5,size=(10000,m)).mean(axis=1)
+st.write({'Training draws':k,'Holdout draws':m,'Mean main matches':float(hits.mean()),'Random expected':25/58,'Random baseline 95% interval':np.quantile(null,[.025,.975]).tolist(),'One-sided Monte Carlo p':float((1+sum(null>=hits.mean()))/10001),'Special match rate':float(np.mean(b[k:]==special)),'Expected special match rate':.2})
+st.warning('No exact algorithm identification or demonstrated predictive advantage. Do not use these results as a reason to buy tickets.')
