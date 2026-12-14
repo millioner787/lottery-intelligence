@@ -30,7 +30,7 @@ with st.container(key='app_header'):
         with st.popover('☰', use_container_width=True):
             page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],label_visibility='collapsed',key='mobile_page')
     with title_col:
-        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V4.2 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
+        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V5.0 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
 with st.expander('Data import / backup'):
     source=st.file_uploader('Upload updated master CSV',type='csv')
 
@@ -55,32 +55,58 @@ from zoneinfo import ZoneInfo
 import sqlite3
 import hashlib
 
-MODELS = ['All-time hot', 'Recent 30', 'Recent 90', 'Recency weighted', 'Cold frequency', 'Previous draw', 'Uniform random']
+MODELS = ['All-time hot','Recent 30','Recent 90','Recency weighted','Cold frequency','Previous draw','Uniform random','Recent 7','Recent 15','Recent 60','Recent 120','Recent 180','Gap analysis','Pair frequency','Triple frequency','Markov transition','Bayesian frequency','Exponential fast','Moving trend','Random forest','Gradient boosting','Logistic regression','Monte Carlo','Genetic search','Ensemble']
 
-def candidate(x, y, model, target):
-    if model == 'Uniform random':
-        seed = int.from_bytes(hashlib.sha256(str(target).encode()).digest()[:8], 'big')
-        r = np.random.default_rng(seed)
-        return sorted(r.choice(np.arange(1,59),5,replace=False).tolist()), int(r.integers(1,6))
-    if model == 'Previous draw':
-        return sorted(x[-1].tolist()), int(y[-1])
-    window = {'Recent 30':30,'Recent 90':90}.get(model,len(y))
-    x,y=x[-window:],y[-window:]
-    w = np.exp(-np.arange(len(y)-1,-1,-1)/30) if model=='Recency weighted' else np.ones(len(y))
-    f=np.bincount(x.ravel(),weights=np.repeat(w,5),minlength=59)[1:]
-    g=np.bincount(y,weights=w,minlength=6)[1:]
-    sign=1 if model=='Cold frequency' else -1
-    return sorted((np.argsort(sign*f,kind='stable')[:5]+1).tolist()), int(np.argsort(sign*g,kind='stable')[0]+1)
+def candidate(x,y,model,target):
+    seed=int.from_bytes(hashlib.sha256(str(target).encode()).digest()[:8],'big'); r=np.random.default_rng(seed)
+    if model=='Uniform random': return sorted(r.choice(np.arange(1,59),5,replace=False).tolist()),int(r.integers(1,6))
+    if model=='Previous draw': return sorted(x[-1].tolist()),int(y[-1])
+    z=np.zeros((len(y),58)); z[np.arange(len(y))[:,None],x-1]=1
+    w=np.ones(len(y)); window=int(model.split()[1]) if model.startswith('Recent ') else len(y)
+    if model in ('Recency weighted','Exponential fast'): w=np.exp(-np.arange(len(y)-1,-1,-1)/(30 if model=='Recency weighted' else 10))
+    f=(z[-window:]*w[-window:,None]).sum(0); g=np.bincount(y[-window:],weights=w[-window:],minlength=6)[1:]
+    if model=='Cold frequency': f=-f; g=-g
+    elif model=='Gap analysis': f=np.array([len(y)-1-ix[-1] if len(ix:=np.flatnonzero(z[:,j])) else len(y) for j in range(58)])
+    elif model in ('Pair frequency','Triple frequency'):
+        overlap=z@z[-1]; f=z.T@(overlap if model=='Pair frequency' else overlap*(overlap-1)/2)
+    elif model=='Markov transition': f=z[1:].T@(z[:-1]@z[-1]); g=np.bincount(y[1:][y[:-1]==y[-1]],minlength=6)[1:]
+    elif model=='Bayesian frequency': f=(z[-30:].sum(0)+20*z.mean(0))/50
+    elif model=='Moving trend': f=z[-15:].mean(0)-z[-60:].mean(0)
+    elif model in ('Random forest','Gradient boosting','Logistic regression'):
+        from sklearn.ensemble import RandomForestClassifier,HistGradientBoostingClassifier
+        from sklearn.linear_model import LogisticRegression
+        # pooled number-level features, strictly prior to each target
+        def feat(i):
+            h=z[:i]; return np.column_stack([h[-7:].mean(0),h[-30:].mean(0),h.mean(0),h[-1]])
+        ix=range(max(7,len(y)-60),len(y)); X=np.concatenate([feat(i) for i in ix]); Y=z[list(ix)].ravel()
+        clf={'Random forest':RandomForestClassifier(n_estimators=12,max_depth=3,random_state=42,n_jobs=1),'Gradient boosting':HistGradientBoostingClassifier(max_iter=12,max_leaf_nodes=5,random_state=42),'Logistic regression':LogisticRegression(max_iter=100)}[model]
+        clf.fit(X,Y); f=clf.predict_proba(feat(len(y)))[:,1]
+    elif model=='Monte Carlo':
+        f=np.bincount(r.choice(58,2000,p=(f+1)/(f+1).sum()),minlength=58)
+    elif model=='Genetic search':
+        pop=[r.choice(58,5,replace=False) for _ in range(20)]
+        for _ in range(8):
+            pop=sorted(pop,key=lambda q:f[q].sum(),reverse=True)[:8]; children=[]
+            for q in pop:
+                v=q.copy(); v[r.integers(5)]=r.choice(np.setdiff1d(np.arange(58),v)); children.append(v)
+            pop+=children
+        return sorted((max(pop,key=lambda q:f[q].sum())+1).tolist()),int(np.argmax(g)+1)
+    elif model=='Ensemble':
+        f=np.zeros(58); g=np.zeros(5)
+        for m in ['All-time hot','Recent 30','Recent 90','Recency weighted','Bayesian frequency']:
+            q,t=candidate(x,y,m,target); f[np.array(q)-1]+=1; g[t-1]+=1
+    return sorted((np.argsort(-f,kind='stable')[:5]+1).tolist()),int(np.argmax(g)+1)
 
+@st.cache_data(show_spinner='Evaluating 25 models…')
 def evaluate_models(x,y,dates):
-    # Every candidate sees only prior draws; adaptive selector sees only prior scores.
     scores={m:[] for m in MODELS}; adaptive=[]
-    for i in range(30,len(y)):
-        leader=max(MODELS,key=lambda m: np.mean(scores[m][-90:]) if scores[m] else 0)
+    for i in range(max(30,len(y)-90),len(y)):
+        # selection uses only earlier scores; reserve final 30 draws for selector evaluation
+        leader=max(MODELS,key=lambda m:np.mean(scores[m]) if scores[m] else 0)
         for m in MODELS:
-            p,q=candidate(x[:i],y[:i],m,dates[i]); hit=len(set(p)&set(x[i])); special=int(q==y[i]); scores[m].append(hit+special)
-            if m==leader and i>=60: adaptive.append(hit+special)
-    rows=[{'Model':m,'Evaluated draws':len(scores[m][-90:]),'Mean total matches':float(np.mean(scores[m][-90:])) if scores[m] else 0} for m in MODELS]
+            p,q=candidate(x[:i],y[:i],m,dates[i]); scores[m].append(len(set(p)&set(x[i]))+int(q==y[i]))
+        if i>=len(y)-30: adaptive.append(scores[leader][-1])
+    rows=[{'Model':m,'Evaluated draws':len(scores[m]),'Mean total matches':float(np.mean(scores[m])) if scores[m] else 0} for m in MODELS]
     return sorted(rows,key=lambda r:-r['Mean total matches']),adaptive
 
 def daily_dashboard(d):
@@ -115,7 +141,7 @@ def daily_dashboard(d):
                 st.rerun()
             except ValueError as e: st.error(str(e))
     x=merged.iloc[:,1:6].to_numpy(dtype=int); y=merged.iloc[:,6].to_numpy(dtype=int)
-    rows,adaptive=evaluate_models(x,y,merged['Draw Date'].tolist()); leader=rows[0]['Model']
+    rows,adaptive=evaluate_models(x,y,merged['Draw Date'].tolist()); leader='Uniform random' # no validated prospective advantage yet
     show_pick=page.endswith(('Home','Predict'))
     if show_pick: st.subheader('Next experimental combination')
     with sqlite3.connect(db) as con:
@@ -126,7 +152,7 @@ def daily_dashboard(d):
         p,q=(pick[1:6],pick[6]) if pick else candidate(x,y,leader,str(next_day))
         st.write('Draw date:',str(next_day))
         st.markdown(''.join(f'<span class="pickball">{v:02d}</span>' for v in p)+f'<span class="pickball mb">{q:02d}</span>',unsafe_allow_html=True)
-        st.write('Selected model:',pick[7] if pick else leader)
+        st.write('Selected model:',pick[7] if pick else leader); st.caption('Research leader: '+rows[0]['Model']+' · Random fallback until prospective advantage is established.')
         st.caption('Gold ball = Millionaire Ball. Same-day timing is unverified; past dates are historical previews. No proven predictive advantage.')
         if page.endswith('Home'): st.metric('Research models',len(MODELS))
     if page.endswith('Analysis'):
@@ -219,3 +245,9 @@ k=int(n*.7); hot=np.argsort(-np.bincount(a[:k].ravel(),minlength=59)[1:],kind='s
 hits=np.array([len(set(hot)&set(r)) for r in a[k:]]); m=len(hits); rng=np.random.default_rng(42); null=rng.hypergeometric(5,53,5,size=(10000,m)).mean(axis=1)
 st.write({'Training draws':k,'Holdout draws':m,'Mean main matches':float(hits.mean()),'Random expected':25/58,'Random baseline 95% interval':np.quantile(null,[.025,.975]).tolist(),'One-sided Monte Carlo p':float((1+sum(null>=hits.mean()))/10001),'Special match rate':float(np.mean(b[k:]==special)),'Expected special match rate':.2})
 st.warning('No exact algorithm identification or demonstrated predictive advantage. Do not use these results as a reason to buy tickets.')
+
+st.subheader('Seed research — controlled demonstration')
+st.caption('Synthetic PCG64 example only. This does not recover the lottery seed or identify its algorithm.')
+seed=st.number_input('Synthetic seed',0,2147483647,42)
+r=np.random.default_rng(int(seed)); st.write(sorted(r.choice(np.arange(1,59),5,replace=False).tolist()),int(r.integers(1,6)))
+st.caption('Time can be used as a seed in a toy system, but the real initialization, entropy and mapping are unknown. Matching outputs alone do not prove a seed match.')
