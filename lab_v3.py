@@ -5,7 +5,7 @@ from scipy.stats import chisquare, pearsonr, hypergeom, norm
 import streamlit as st
 
 st.set_page_config(page_title='Lottery Research Lab',layout='wide')
-st.title('Lottery Reverse Engineering Research Lab V3.0')
+st.title('Lottery Reverse Engineering Research Lab V3.1')
 st.caption('Developed by A&P Engineering | Public-output statistical research, not a prediction system')
 source=st.file_uploader('Upload updated master CSV',type='csv')
 try:
@@ -92,18 +92,21 @@ def daily_dashboard(d):
     st.subheader('Next draw — single experimental combination')
     with sqlite3.connect(db) as con:
         pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
-        if pick is None and next_day>today:
+        if pick is None and next_day>=today:
             p,q=candidate(x,y,leader,str(next_day)); con.execute('INSERT OR IGNORE INTO picks VALUES (?,?,?,?,?,?,?,?,?)',(str(next_day),*p,q,leader,datetime.now(ZoneInfo('America/New_York')).isoformat())); pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
     if pick:
-        st.write('Draw date:',pick[0]); st.markdown('### '+' · '.join(f'{v:02d}' for v in pick[1:6])+f'  |  MB {pick[6]:02d}'); st.write('Selected model:',pick[7]); st.caption('Saved and locked before the draw date; will not change after reruns.')
-    else: st.info('Enter all missing results through today to generate and lock tomorrow’s combination. Past or same-day picks are not recorded as prospective predictions.')
+        st.write('Draw date:',pick[0]); st.markdown('### '+' · '.join(f'{v:02d}' for v in pick[1:6])+f'  |  MB {pick[6]:02d}'); st.write('Selected model:',pick[7]); st.caption('Saved and locked; will not change after reruns while the database persists. Same-day picks are not verified as pre-draw predictions.')
+    else:
+        p,q=candidate(x,y,leader,str(next_day))
+        st.write('Draw date:',str(next_day)); st.markdown('### '+' · '.join(f'{v:02d}' for v in p)+f'  |  MB {q:02d}'); st.write('Selected model:',leader)
+        st.warning('Historical preview only: this date has passed. Enter missing actual results to reach the current draw. This preview is not saved as a prospective prediction.')
     st.subheader('Model performance — last 90 walk-forward draws')
     st.dataframe(pd.DataFrame(rows),hide_index=True); st.caption('Ranking uses mean main matches plus special match, equal weight per match. Random expectation: 0.6310 total matches. Historical ranking is not evidence of future advantage.')
     if adaptive: st.write('Historical adaptive selector mean total matches:',round(float(np.mean(adaptive)),4))
     with sqlite3.connect(db) as con: history=con.execute('SELECT * FROM picks ORDER BY day DESC').fetchall()
     actual={r[0]:r[1:] for r in merged.itertuples(index=False,name=None)}; report=[]
     for r in history:
-        v=actual.get(r[0]); report.append({'Date':r[0],'Combination':' '.join(map(str,r[1:6])),'MB':r[6],'Model':r[7],'Created':r[8],'Main matches':len(set(r[1:6])&set(v[:5])) if v else None,'MB match':int(r[6]==v[5]) if v else None})
+        v=actual.get(r[0]); report.append({'Date':r[0],'Combination':' '.join(map(str,r[1:6])),'MB':r[6],'Model':r[7],'Created':r[8],'Timing':'Before draw date' if datetime.fromisoformat(r[8]).date()<datetime.fromisoformat(r[0]).date() else 'Same day — pre-draw unverified','Main matches':len(set(r[1:6])&set(v[:5])) if v else None,'MB match':int(r[6]==v[5]) if v else None})
     st.subheader('Locked prediction history'); st.dataframe(pd.DataFrame(report)); st.download_button('Export updated draw history',merged.to_csv(index=False),'updated_draws.csv'); st.download_button('Export prediction history',pd.DataFrame(report).to_csv(index=False),'prediction_history.csv')
 
 daily_dashboard(d)
