@@ -7,12 +7,30 @@ import streamlit as st
 st.set_page_config(page_title='Lottery Intelligence',page_icon='📊',layout='centered')
 st.markdown("""<style>
 :root {color-scheme:dark} .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {background:#091321;color:#eef4ff} [data-testid="stHeader"] {background:#091321!important;box-shadow:none!important} [data-testid="stToolbar"] {visibility:hidden} .block-container {padding-top:3.5rem;padding-bottom:3rem;max-width:760px} h1,h2,h3 {color:#eef4ff!important} h1 {font-size:1.7rem!important} h2 {font-size:1.3rem!important} h3 {font-size:1.1rem!important} [data-testid="stMetric"], [data-testid="stForm"] {background:#17273e;border:1px solid #304661;border-radius:18px;padding:16px} [data-testid="stMetricValue"] {color:#e9bd65} .st-key-top_menu {max-width:100%;margin-bottom:12px} .st-key-top_menu button {min-height:48px;font-size:18px!important} .st-key-top_menu [role="radiogroup"] {gap:10px} .st-key-top_menu label p {font-size:18px!important} .pickball {display:inline-flex;align-items:center;justify-content:center;width:clamp(30px,10vw,48px);height:clamp(30px,10vw,48px);border-radius:50%;background:#304661;color:white;font-weight:bold;margin:2px} .pickball.mb {background:#e9bd65;color:#091321} .stButton button,.stDownloadButton button,.stFormSubmitButton button {border-radius:12px;background:#e9bd65!important;color:#091321!important;border:0;min-height:44px} .stButton button p,.stDownloadButton button p,.stFormSubmitButton button p {color:#091321!important} [data-testid="stCaptionContainer"] {color:#a9b8cc!important} [data-testid="stExpander"] summary {color:#eef4ff} [data-testid="stPopover"] button {background:#17273e;color:#eef4ff;border:1px solid #304661} [data-testid="stPopover"] button p {color:#eef4ff} 
+
+html, body, #root, .stApp {background:#091321!important;}
+[data-testid="stHeader"] {display:none!important;}
+[data-testid="stDecoration"] {display:none!important;}
+[data-testid="stMainBlockContainer"], .block-container {padding-top:1rem!important; padding-bottom:2rem!important;}
+.st-key-app_header {padding:10px 0 14px;border-bottom:1px solid #304661;margin-bottom:8px;}
+.st-key-app_header [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center!important;gap:12px!important;}
+.st-key-app_header [data-testid="stColumn"]:first-child {flex:0 0 48px!important;width:48px!important;min-width:48px!important;}
+.st-key-app_header [data-testid="stColumn"]:last-child {flex:1 1 0!important;width:auto!important;min-width:0!important;}
+.st-key-app_header [data-testid="stPopover"] button {min-height:48px!important;padding:4px!important;}
+.st-key-app_header [data-testid="stPopover"] button p {font-size:24px!important;}
+.app-brand {font-size:clamp(19px,5vw,27px);font-weight:750;color:#eef4ff;line-height:1.2;overflow-wrap:anywhere;}
+.app-credit {font-size:12px;color:#b7c7dc;line-height:1.4;margin-top:5px;}
+[data-testid="stCaptionContainer"] p,[data-testid="stMetricLabel"] p {color:#b7c7dc!important;}
+[data-testid="stPopoverBody"] [role="radiogroup"] label {min-height:44px;}
+[data-testid="stPopoverBody"] [role="radiogroup"] label p {font-size:18px!important;}
 </style>""",unsafe_allow_html=True)
-with st.container(key='top_menu'):
-    with st.popover('☰  Menu',use_container_width=False):
-        page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],label_visibility='collapsed',key='mobile_page')
-st.title('Lottery Intelligence')
-st.caption('V4.1 • Developed by Pragnesh Bhikadiya')
+with st.container(key='app_header'):
+    menu_col, title_col = st.columns([1, 5], gap='small', vertical_alignment='center')
+    with menu_col:
+        with st.popover('☰', use_container_width=True):
+            page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],label_visibility='collapsed',key='mobile_page')
+    with title_col:
+        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V4.2 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
 with st.expander('Data import / backup'):
     source=st.file_uploader('Upload updated master CSV',type='csv')
 
