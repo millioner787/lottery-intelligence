@@ -4,10 +4,17 @@ from pathlib import Path
 from scipy.stats import chisquare, pearsonr, hypergeom, norm
 import streamlit as st
 
-st.set_page_config(page_title='Lottery Research Lab',layout='wide')
-st.title('Lottery Reverse Engineering Research Lab V3.1')
-st.caption('Developed by A&P Engineering | Public-output statistical research, not a prediction system')
-source=st.file_uploader('Upload updated master CSV',type='csv')
+st.set_page_config(page_title='Lottery Intelligence',page_icon='📊',layout='centered')
+st.markdown("""<style>
+.stApp {background:#091321;color:#eef4ff} [data-testid="stHeader"] {background:transparent} .block-container {padding-top:2rem;padding-bottom:9rem;max-width:760px} h1,h2,h3,p,label {color:#eef4ff!important} h1 {font-size:1.7rem!important} h2 {font-size:1.3rem!important} h3 {font-size:1.1rem!important} [data-testid="stMetric"], [data-testid="stForm"] {background:#17273e;border:1px solid #304661;border-radius:18px;padding:16px} [data-testid="stMetricValue"] {color:#e9bd65} .st-key-bottom_nav {position:fixed;bottom:0;left:0;right:0;z-index:999;background:#142238;padding:12px 8px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #304661} .st-key-bottom_nav [role="radiogroup"] {display:flex;justify-content:space-around;flex-wrap:nowrap;gap:4px} .st-key-bottom_nav label {font-size:12px!important} .st-key-bottom_nav label p {font-size:12px!important} .pickball {display:inline-flex;align-items:center;justify-content:center;width:clamp(30px,10vw,48px);height:clamp(30px,10vw,48px);border-radius:50%;background:#304661;color:white;font-weight:bold;margin:2px} .pickball.mb {background:#e9bd65;color:#091321} .stButton button,.stDownloadButton button {border-radius:12px} 
+</style>""",unsafe_allow_html=True)
+with st.container(key='bottom_nav'):
+    page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],horizontal=True,label_visibility='collapsed',key='mobile_page')
+st.title('Lottery Intelligence')
+st.caption('V4.0 • Developed by Pragnesh Bhikadiya')
+with st.expander('Data import / backup'):
+    source=st.file_uploader('Upload updated master CSV',type='csv')
+
 try:
  d=pd.read_csv(source if source is not None else Path(__file__).with_name('Millionaire_for_Life_Master.csv'))
  d['Draw Date']=pd.to_datetime(d['Draw Date'],errors='raise'); d=d.sort_values('Draw Date')
@@ -20,7 +27,7 @@ try:
 except Exception as e:
  st.error(str(e)); st.stop()
 gaps=(d['Draw Date'].diff().dt.days.dropna()-1).clip(lower=0).sum()
-st.write(f'{n} draws | {d["Draw Date"].min().date()} to {d["Draw Date"].max().date()} | Missing calendar days: {int(gaps)}')
+if page.endswith('Analysis'): st.write(f'{n} draws | {d["Draw Date"].min().date()} to {d["Draw Date"].max().date()} | Missing calendar days: {int(gaps)}')
 if gaps: st.warning('Missing dates: adjacent-row tests may not represent consecutive daily draws.')
 
 # Daily adaptive research: deterministic models and chronological evaluation.
@@ -58,7 +65,7 @@ def evaluate_models(x,y,dates):
     return sorted(rows,key=lambda r:-r['Mean total matches']),adaptive
 
 def daily_dashboard(d):
-    st.header('Daily adaptive prediction — Millionaire for Life')
+    st.header('Millionaire for Life')
     st.caption('Experimental research only. One combination, not guaranteed winning numbers. No demonstrated advantage over random selection.')
     db=Path(__file__).with_name('daily_research.sqlite3')
     with sqlite3.connect(db) as con:
@@ -73,43 +80,55 @@ def daily_dashboard(d):
     latest=pd.Timestamp(merged.iloc[-1,0]).date(); next_day=latest+timedelta(days=1)
     today=datetime.now(ZoneInfo('America/New_York')).date()
     st.metric('Saved draws',len(merged)); st.write('Latest result:',str(latest))
-    with st.form('daily_entry'):
-        day=st.date_input('Draw date',value=min(next_day,today),max_value=today)
-        nums=st.text_input('Five main numbers (1–58, separated by spaces)',placeholder='Example: 1 12 23 34 45')
-        ball=st.number_input('Millionaire Ball',1,5,1,step=1)
-        save=st.form_submit_button('Save winning numbers')
-    if save:
-        try:
-            p=sorted(map(int,nums.replace(',',' ').split()))
-            if len(p)!=5 or len(set(p))!=5 or min(p)<1 or max(p)>58: raise ValueError('Enter five different numbers from 1 to 58.')
-            if str(day) in set(merged['Draw Date']): raise ValueError('This date already exists; duplicate results are not saved.')
-            if day!=next_day: raise ValueError(f'Enter the next missing draw first: {next_day}.')
-            with sqlite3.connect(db) as con: con.execute('INSERT INTO draws VALUES (?,?,?,?,?,?,?)',(str(day),*p,int(ball)))
-            st.rerun()
-        except ValueError as e: st.error(str(e))
+    if page.endswith('Add'):
+        with st.form('daily_entry'):
+            day=st.date_input('Draw date',value=min(next_day,today),max_value=today)
+            nums=st.text_input('Five main numbers (1–58, separated by spaces)',placeholder='Example: 1 12 23 34 45')
+            ball=st.number_input('Millionaire Ball',1,5,1,step=1)
+            save=st.form_submit_button('Save winning numbers')
+        if save:
+            try:
+                p=sorted(map(int,nums.replace(',',' ').split()))
+                if len(p)!=5 or len(set(p))!=5 or min(p)<1 or max(p)>58: raise ValueError('Enter five different numbers from 1 to 58.')
+                if str(day) in set(merged['Draw Date']): raise ValueError('This date already exists; duplicate results are not saved.')
+                if day!=next_day: raise ValueError(f'Enter the next missing draw first: {next_day}.')
+                with sqlite3.connect(db) as con: con.execute('INSERT INTO draws VALUES (?,?,?,?,?,?,?)',(str(day),*p,int(ball)))
+                st.rerun()
+            except ValueError as e: st.error(str(e))
     x=merged.iloc[:,1:6].to_numpy(dtype=int); y=merged.iloc[:,6].to_numpy(dtype=int)
     rows,adaptive=evaluate_models(x,y,merged['Draw Date'].tolist()); leader=rows[0]['Model']
-    st.subheader('Next draw — single experimental combination')
+    show_pick=page.endswith(('Home','Predict'))
+    if show_pick: st.subheader('Next experimental combination')
     with sqlite3.connect(db) as con:
         pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
         if pick is None and next_day>=today:
             p,q=candidate(x,y,leader,str(next_day)); con.execute('INSERT OR IGNORE INTO picks VALUES (?,?,?,?,?,?,?,?,?)',(str(next_day),*p,q,leader,datetime.now(ZoneInfo('America/New_York')).isoformat())); pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
-    if pick:
-        st.write('Draw date:',pick[0]); st.markdown('### '+' · '.join(f'{v:02d}' for v in pick[1:6])+f'  |  MB {pick[6]:02d}'); st.write('Selected model:',pick[7]); st.caption('Saved and locked; will not change after reruns while the database persists. Same-day picks are not verified as pre-draw predictions.')
-    else:
-        p,q=candidate(x,y,leader,str(next_day))
-        st.write('Draw date:',str(next_day)); st.markdown('### '+' · '.join(f'{v:02d}' for v in p)+f'  |  MB {q:02d}'); st.write('Selected model:',leader)
-        st.warning('Historical preview only: this date has passed. Enter missing actual results to reach the current draw. This preview is not saved as a prospective prediction.')
-    st.subheader('Model performance — last 90 walk-forward draws')
-    st.dataframe(pd.DataFrame(rows),hide_index=True); st.caption('Ranking uses mean main matches plus special match, equal weight per match. Random expectation: 0.6310 total matches. Historical ranking is not evidence of future advantage.')
-    if adaptive: st.write('Historical adaptive selector mean total matches:',round(float(np.mean(adaptive)),4))
+    if show_pick:
+        p,q=(pick[1:6],pick[6]) if pick else candidate(x,y,leader,str(next_day))
+        st.write('Draw date:',str(next_day))
+        st.markdown(''.join(f'<span class="pickball">{v:02d}</span>' for v in p)+f'<span class="pickball mb">{q:02d}</span>',unsafe_allow_html=True)
+        st.write('Selected model:',pick[7] if pick else leader)
+        st.caption('Gold ball = Millionaire Ball. Same-day timing is unverified; past dates are historical previews. No proven predictive advantage.')
+        if page.endswith('Home'): st.metric('Research models',len(MODELS))
+    if page.endswith('Analysis'):
+        st.subheader('Model performance — last 90 walk-forward draws')
+        st.dataframe(pd.DataFrame(rows),hide_index=True); st.caption('Ranking uses mean main matches plus special match, equal weight per match. Random expectation: 0.6310 total matches. Historical ranking is not evidence of future advantage.')
+        if adaptive: st.write('Historical adaptive selector mean total matches:',round(float(np.mean(adaptive)),4))
     with sqlite3.connect(db) as con: history=con.execute('SELECT * FROM picks ORDER BY day DESC').fetchall()
     actual={r[0]:r[1:] for r in merged.itertuples(index=False,name=None)}; report=[]
     for r in history:
         v=actual.get(r[0]); report.append({'Date':r[0],'Combination':' '.join(map(str,r[1:6])),'MB':r[6],'Model':r[7],'Created':r[8],'Timing':'Before draw date' if datetime.fromisoformat(r[8]).date()<datetime.fromisoformat(r[0]).date() else 'Same day — pre-draw unverified','Main matches':len(set(r[1:6])&set(v[:5])) if v else None,'MB match':int(r[6]==v[5]) if v else None})
-    st.subheader('Locked prediction history'); st.dataframe(pd.DataFrame(report)); st.download_button('Export updated draw history',merged.to_csv(index=False),'updated_draws.csv'); st.download_button('Export prediction history',pd.DataFrame(report).to_csv(index=False),'prediction_history.csv')
+    if page.endswith('History'):
+        st.subheader('Draw history'); st.dataframe(merged.sort_values('Draw Date',ascending=False),hide_index=True)
+        st.subheader('Locked prediction history'); st.dataframe(pd.DataFrame(report))
+        st.download_button('Export updated draw history',merged.to_csv(index=False),'updated_draws.csv')
+        st.download_button('Export prediction history',pd.DataFrame(report).to_csv(index=False),'prediction_history.csv')
+    return merged
 
-daily_dashboard(d)
+merged=daily_dashboard(d)
+if merged is None: st.stop()
+if not page.endswith('Analysis'): st.stop()
+a=merged.iloc[:,1:6].to_numpy(dtype=int); b=merged.iloc[:,6].to_numpy(dtype=int); n=len(b)
 st.divider()
 def features(a,b):
  n=len(b); f=np.bincount(a.ravel(),minlength=59)[1:]; g=np.bincount(b,minlength=6)[1:]; s=a.sum(axis=1)
