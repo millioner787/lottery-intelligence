@@ -23,6 +23,7 @@ html, body, #root, .stApp {background:#091321!important;}
 [data-testid="stCaptionContainer"] p,[data-testid="stMetricLabel"] p {color:#b7c7dc!important;}
 [data-testid="stPopoverBody"] [role="radiogroup"] label {min-height:44px;}
 [data-testid="stPopoverBody"] [role="radiogroup"] label p {font-size:18px!important;}
+.pickball.actual {background:#176b49} [data-testid="stWidgetLabel"] p {color:#eef4ff!important;} [data-testid="stExpander"] summary {background:#17273e!important;}
 </style>""",unsafe_allow_html=True)
 with st.container(key='app_header'):
     menu_col, title_col = st.columns([1, 5], gap='small', vertical_alignment='center')
@@ -30,7 +31,7 @@ with st.container(key='app_header'):
         with st.popover('☰', use_container_width=True):
             page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],label_visibility='collapsed',key='mobile_page')
     with title_col:
-        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V6.1 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
+        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V6.2 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
 game=st.selectbox('Select lottery',['Millionaire for Life','Rolling Cash 5','Classic Lotto'])
 K,M,B,filename,dbfile = {'Millionaire for Life':(5,58,5,'Millionaire_for_Life_Master.csv','daily_research.sqlite3'),'Rolling Cash 5':(5,39,0,'rolling-cash-5.csv','rolling_research.sqlite3'),'Classic Lotto':(6,49,0,'classic-lotto.csv','classic_research.sqlite3')}[game]
 from datetime import timedelta, datetime
@@ -108,21 +109,26 @@ def fetch_results(slug,K,M,B):
     response.raise_for_status()
     soup=BeautifulSoup(response.text,'html.parser')
     results={}
-    for tr in soup.select('tr'):
-        cells=tr.find_all('td',recursive=False)
-        if len(cells)<2: continue
-        match=re.search(r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}',cells[0].get_text(' ',strip=True))
-        if not match: continue
+    # Read date-delimited text rather than assuming table rows.
+    text=soup.get_text(' ',strip=True)
+    datepat=r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}'
+    matches=list(re.finditer(datepat,text,re.I))
+    for i,match in enumerate(matches):
         day=pd.Timestamp(match.group()).date()
-        text=cells[1].get_text(' ',strip=True)
-        # Main balls must be standalone list entries, not jackpot or kicker digits.
-        items=[li.get_text(' ',strip=True) for li in cells[1].select('li')]
-        main=[int(v) for v in items if re.fullmatch(r'\d{1,2}',v)]
-        special=re.search(r'(?:Millionaire Ball|MB)\s*\)?\s*:?\s*(\d{1,2})\b',text,re.I)
-        if len(main)==K+1 and B and special and main[-1]==int(special.group(1)): main=main[:-1]
-        if len(main)!=K or len(set(main))!=K or not all(1<=n<=M for n in main): continue
-        ball=int(special.group(1)) if B and special else 0
-        if B and not 1<=ball<=B: continue
+        chunk=text[match.end():matches[i+1].start() if i+1<len(matches) else len(text)].strip()
+        # Require numbers immediately following the date, with explicit separators.
+        pattern=r'^(\d{1,2})(?!\d)'+r'(?:[\s,]+(\d{1,2})(?!\d))'*(K-1)
+        found=re.match(pattern,chunk)
+        if not found: continue
+        main=list(map(int,found.groups())); tail=chunk[found.end():].strip(' ,')
+        if len(set(main))!=K or not all(1<=n<=M for n in main): continue
+        ball=0
+        if B:
+            special=re.match(r'(?:MB\s*\(Millionaire Ball\)|Millionaire Ball|MB)\s*:?\s*(\d{1,2})(?!\d)',tail,re.I)
+            if not special: continue
+            ball=int(special.group(1))
+            if not 1<=ball<=B: continue
+        elif re.match(r'^\d',tail): continue
         row=(*sorted(main),ball)
         if day in results and results[day]!=row: raise ValueError('Conflicting online results')
         results[day]=row
@@ -218,6 +224,11 @@ if page.endswith(('Home','Predict')):
             con.execute(f'INSERT OR IGNORE INTO picks VALUES ({marks},?,?)',(str(next_day),*q,t,leader,datetime.now(ZoneInfo('America/New_York')).isoformat()))
             pick=con.execute('SELECT * FROM picks WHERE day=?',(str(next_day),)).fetchone()
     q,t=(pick[1:K+1],pick[K+1]) if pick else candidate(x,y,leader,str(next_day),M,K,B)
+    st.subheader('Latest winning numbers')
+    st.write(str(latest))
+    st.markdown(''.join(f'<span class="pickball actual">{v:02d}</span>' for v in x[-1])+(f'<span class="pickball mb">{y[-1]:02d}</span>' if B else ''),unsafe_allow_html=True)
+    st.caption('Latest saved actual result · '+st.session_state.get('sync_status',{}).get(game,'Online sync not checked'))
+    st.divider()
     st.subheader('Next experimental combination'); st.write(str(next_day))
     st.markdown(''.join(f'<span class="pickball">{v:02d}</span>' for v in q)+(f'<span class="pickball mb">{t:02d}</span>' if B else ''),unsafe_allow_html=True)
     st.write('Selected model:',pick[K+2] if pick else leader); st.metric('Research models',len(MODELS))
