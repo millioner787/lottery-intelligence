@@ -30,7 +30,7 @@ with st.container(key='app_header'):
         with st.popover('☰', use_container_width=True):
             page=st.radio('Navigation',['⌂ Home','＋ Add','◎ Predict','◷ History','▥ Analysis'],label_visibility='collapsed',key='mobile_page')
     with title_col:
-        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V6.0 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
+        st.markdown('<div class="app-brand">Lottery Intelligence</div><div class="app-credit">V6.1 · Developed by Pragnesh Bhikadiya</div>',unsafe_allow_html=True)
 game=st.selectbox('Select lottery',['Millionaire for Life','Rolling Cash 5','Classic Lotto'])
 K,M,B,filename,dbfile = {'Millionaire for Life':(5,58,5,'Millionaire_for_Life_Master.csv','daily_research.sqlite3'),'Rolling Cash 5':(5,39,0,'rolling-cash-5.csv','rolling_research.sqlite3'),'Classic Lotto':(6,49,0,'classic-lotto.csv','classic_research.sqlite3')}[game]
 from datetime import timedelta, datetime
@@ -94,6 +94,78 @@ def evaluate_models(x,y,dates,M,K,B):
     rows=[{'Model':m,'Evaluated draws':len(scores[m]),'Mean total matches':float(np.mean(scores[m])) if scores[m] else 0} for m in MODELS]
     return sorted(rows,key=lambda r:-r['Mean total matches']),adaptive
 
+
+
+# Auto-sync uses public LotteryUSA historical result rows, not a private API.
+import re
+import requests
+from bs4 import BeautifulSoup
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_results(slug,K,M,B):
+    url='https://www.lotteryusa.com/ohio/'+slug+'/year'
+    response=requests.get(url,timeout=15,headers={'User-Agent':'LotteryResearch/6.1 (public results reader)'})
+    response.raise_for_status()
+    soup=BeautifulSoup(response.text,'html.parser')
+    results={}
+    for tr in soup.select('tr'):
+        cells=tr.find_all('td',recursive=False)
+        if len(cells)<2: continue
+        match=re.search(r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}',cells[0].get_text(' ',strip=True))
+        if not match: continue
+        day=pd.Timestamp(match.group()).date()
+        text=cells[1].get_text(' ',strip=True)
+        # Main balls must be standalone list entries, not jackpot or kicker digits.
+        items=[li.get_text(' ',strip=True) for li in cells[1].select('li')]
+        main=[int(v) for v in items if re.fullmatch(r'\d{1,2}',v)]
+        special=re.search(r'(?:Millionaire Ball|MB)\s*\)?\s*:?\s*(\d{1,2})\b',text,re.I)
+        if len(main)==K+1 and B and special and main[-1]==int(special.group(1)): main=main[:-1]
+        if len(main)!=K or len(set(main))!=K or not all(1<=n<=M for n in main): continue
+        ball=int(special.group(1)) if B and special else 0
+        if B and not 1<=ball<=B: continue
+        row=(*sorted(main),ball)
+        if day in results and results[day]!=row: raise ValueError('Conflicting online results')
+        results[day]=row
+    if not results: raise ValueError('No valid result rows found; source layout may have changed.')
+    return results
+
+def sync_game(game,K,M,B,filename,dbfile):
+    base=Path(__file__).parent
+    data=pd.read_csv(base/filename)
+    dates=pd.to_datetime(data['Draw Date']).dt.date
+    columns=[f'N{i}' for i in range(1,K+1)]
+    known={day:(*sorted(map(int,row[:K])),int(row[K]) if B else 0) for day,row in zip(dates,data[columns+(['Millionaire Ball'] if B else [])].itertuples(index=False,name=None))}
+    slug={'Millionaire for Life':'millionaire-for-life','Rolling Cash 5':'rolling-cash-5','Classic Lotto':'classic-lotto'}[game]
+    online=fetch_results(slug,K,M,B)
+    fields=','.join(f'n{i} INTEGER' for i in range(1,K+1)); marks=','.join('?' for _ in range(K+2))
+    with sqlite3.connect(base/dbfile) as con:
+        con.execute(f'CREATE TABLE IF NOT EXISTS draws (day TEXT PRIMARY KEY,{fields},ball INTEGER)')
+        for row in con.execute('SELECT * FROM draws'):
+            day=pd.Timestamp(row[0]).date(); val=(*sorted(row[1:K+1]),row[K+1])
+            if day in known and known[day]!=val: raise ValueError('Local data conflict')
+            known[day]=val
+        overlap=set(known)&set(online)
+        if not overlap or any(known[d]!=online[d] for d in overlap): raise ValueError('Online results do not match existing history; nothing imported')
+        day=max(known)+timedelta(days=1); today=datetime.now(ZoneInfo('America/New_York')).date(); count=0
+        while day<=today:
+            if game=='Classic Lotto' and day.weekday() not in (0,2,5): day+=timedelta(days=1); continue
+            if day not in online: break
+            con.execute(f'INSERT OR IGNORE INTO draws VALUES ({marks})',(str(day),*online[day])); count+=1; day+=timedelta(days=1)
+    return f'{count} new draws saved'
+
+with st.expander('Automatic results sync',expanded=False):
+    force=st.button('Sync all three now')
+    st.caption('Checks all three games on app opening and subsequent interactions (10-minute interval). Source: LotteryUSA. Manual entry remains available.')
+    now=datetime.now(ZoneInfo('America/New_York'))
+    if force or 'sync_time' not in st.session_state or (now-st.session_state.sync_time).total_seconds()>=600:
+        if force: fetch_results.clear()
+        status={}
+        for name,config in {'Millionaire for Life':(5,58,5,'Millionaire_for_Life_Master.csv','daily_research.sqlite3'),'Rolling Cash 5':(5,39,0,'rolling-cash-5.csv','rolling_research.sqlite3'),'Classic Lotto':(6,49,0,'classic-lotto.csv','classic_research.sqlite3')}.items():
+            try: status[name]=sync_game(name,*config)
+            except Exception as exc: status[name]='Sync unavailable: '+str(exc)
+        st.session_state.sync_status=status; st.session_state.sync_time=now
+    for name,message in st.session_state.get('sync_status',{}).items(): st.write(name+': '+message)
+    st.caption('Last attempted: '+str(st.session_state.get('sync_time','')))
 
 cols=['Draw Date']+[f'N{i}' for i in range(1,K+1)]+(['Millionaire Ball'] if B else [])
 internal=cols if B else cols+['Ball']
